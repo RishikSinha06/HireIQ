@@ -17,20 +17,24 @@ Endpoints:
     POST /api/copilot                 — LLM answer for a recruiter question
     POST /api/simulate                — LLM what-if scenario for a candidate
     POST /api/outreach/{candidate_id} — LLM outreach email draft
+    GET  /api/export/xlsx?scope=all|advanced — XLSX export of ranked/advanced candidates
 """
 
 from __future__ import annotations
 
 import json
 import asyncio
+import io
 import os
 from pathlib import Path
 
 import uvicorn
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
+from openpyxl import Workbook
+from openpyxl.styles import Font
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.middleware.cors import CORSMiddleware
 from starlette.staticfiles import StaticFiles
@@ -427,6 +431,73 @@ Write the outreach email."""
 
 
 # ------------------------------------------------------------------
+# Route handlers — Export
+# ------------------------------------------------------------------
+
+_EXPORT_HEADERS = ["Rank", "Candidate ID", "Name", "Current Title", "Current Company", "Score", "Recommendation", "Reasoning"]
+
+
+def _export_rows(scope: str) -> list[list]:
+    candidates = sorted(
+        _DEMO_DATA.get("all_candidates", []),
+        key=lambda c: c.get("overall_match_score", 0),
+        reverse=True,
+    )
+
+    if scope == "advanced":
+        advanced_ids = {d["candidate_id"] for d in get_decisions() if d.get("status") == "advanced"}
+        candidates = [c for c in candidates if c.get("candidate_id") in advanced_ids]
+
+    rows = []
+    for i, c in enumerate(candidates, start=1):
+        rows.append([
+            i,
+            c.get("candidate_id", ""),
+            c.get("name", ""),
+            c.get("current_title", ""),
+            c.get("current_company", ""),
+            round(float(c.get("overall_match_score", 0)), 3),
+            (c.get("recommendation") or "").replace("_", " "),
+            c.get("recommendation_rationale", ""),
+        ])
+    return rows
+
+
+async def export_xlsx(request: Request) -> Response:
+    scope = request.query_params.get("scope", "all")
+    if scope not in ("all", "advanced"):
+        return JSONResponse({"error": "scope must be 'all' or 'advanced'"}, status_code=400)
+
+    rows = _export_rows(scope)
+    if scope == "advanced" and not rows:
+        return JSONResponse({"error": "No advanced candidates to export yet"}, status_code=400)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ranked Candidates"
+    ws.append(_EXPORT_HEADERS)
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for row in rows:
+        ws.append(row)
+
+    widths = [6, 16, 22, 28, 22, 8, 20, 60]
+    for col, w in zip(ws.columns, widths):
+        ws.column_dimensions[col[0].column_letter].width = w
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    filename = "hireiq_recommended_candidates.xlsx" if scope == "advanced" else "hireiq_ranked_candidates.xlsx"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ------------------------------------------------------------------
 # Route handlers - Frontend
 # ------------------------------------------------------------------
 
@@ -457,6 +528,7 @@ app = Starlette(
         Route("/api/copilot",                   copilot,          methods=["POST"]),
         Route("/api/simulate",                  simulate,         methods=["POST"]),
         Route("/api/outreach/{candidate_id}",   outreach,         methods=["POST"]),
+        Route("/api/export/xlsx",               export_xlsx,      methods=["GET"]),
         Mount("/precomputed", StaticFiles(directory=PRECOMPUTED_DIR), name="precomputed"),
         Mount("/", StaticFiles(directory=FRONTEND_DIR), name="frontend"),
     ]
@@ -484,4 +556,5 @@ if __name__ == "__main__":
     print("  POST   /api/copilot              — { question, candidate_id? }")
     print("  POST   /api/simulate             — { candidate_id, scenario }")
     print("  POST   /api/outreach/{cid}")
+    print("  GET    /api/export/xlsx?scope=all|advanced")
     uvicorn.run(app, host="0.0.0.0", port=port)

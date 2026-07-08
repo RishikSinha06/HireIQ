@@ -828,6 +828,17 @@ function renderPipeline(){
           <div class="lens-kicker">Pipeline</div>
           <h1 class="lens-title">Rec. Systems Engineer</h1>
         </div>
+        <div style="position:relative;">
+          <button class="btn" id="export-xlsx-btn">Export to XLSX ↓</button>
+          <div id="export-xlsx-menu" class="role-dropdown" hidden style="left:auto;right:0;min-width:240px;">
+            <button class="role-dd-item" data-export-scope="advanced">
+              Recommended candidates <span style="color:var(--ink-400);margin-left:auto;">(${advanced.length})</span>
+            </button>
+            <button class="role-dd-item" data-export-scope="all">
+              All ranked candidates <span style="color:var(--ink-400);margin-left:auto;">(${State.ranked.length})</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="section-label" style="margin-bottom:12px">Advanced to pipeline · ${advanced.length}</div>
@@ -1309,6 +1320,49 @@ function wireLens(lens){
         setLens("pipeline");
       });
     }));
+    $("#export-xlsx-btn")?.addEventListener("click",e=>{
+      e.stopPropagation();
+      const menu=$("#export-xlsx-menu");
+      const isHidden=menu.hidden;
+      menu.hidden=!isHidden;
+      if(!menu.hidden) setTimeout(()=>document.addEventListener("click",_closeExportOnOutside),0);
+    });
+    $$("[data-export-scope]").forEach(b=>b.addEventListener("click",e=>{
+      e.stopPropagation();
+      closeExportMenu();
+      exportXlsx(b.dataset.exportScope);
+    }));
+  }
+}
+
+/* ============================================================ */
+/*  EXPORT TO XLSX                                              */
+/* ============================================================ */
+function closeExportMenu(){
+  const m=$("#export-xlsx-menu"); if(m) m.hidden=true;
+  document.removeEventListener("click",_closeExportOnOutside);
+}
+function _closeExportOnOutside(e){
+  if(!$("#export-xlsx-btn")?.contains(e.target)) closeExportMenu();
+}
+async function exportXlsx(scope){
+  try{
+    const res=await fetch(`${API_BASE}/api/export/xlsx?scope=${scope}`,{headers:authHeaders()});
+    if(!res.ok){
+      const err=await res.json().catch(()=>({}));
+      showToast(err.error||"Export failed","neutral");
+      return;
+    }
+    const blob=await res.blob();
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a");
+    a.href=url;
+    a.download=scope==="advanced"?"hireiq_recommended_candidates.xlsx":"hireiq_ranked_candidates.xlsx";
+    document.body.appendChild(a); a.click(); a.remove();
+    URL.revokeObjectURL(url);
+    showToast("✓ Export downloaded","success");
+  }catch(e){
+    showToast("Export failed — is the server running?","neutral");
   }
 }
 
